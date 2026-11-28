@@ -1,0 +1,8 @@
+{
+  "name": "figurinhas-session-gate",
+  "main": "session-gate.mjs",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "preview_urls": false,
+  "observability": { "enabled": false }
+}

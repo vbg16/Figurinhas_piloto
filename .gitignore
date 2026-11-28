@@ -1,0 +1,12 @@
+node_modules/
+auth/
+worker/.dev.vars*
+worker/.wrangler/
+.env.*
+!.env.example
+# Sessão do WhatsApp: equivale a estar logado na conta. Nunca publique.
+sessao/
+.env
+saida/
+*.log
+.claude/
