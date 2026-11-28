@@ -18,7 +18,7 @@ async function authorize(request, env) {
   const header = JSON.parse(decoder.decode(decode(encodedHeader)));
   if (header.alg !== 'RS256' || typeof header.kid !== 'string') return false;
 
-  const response = await fetch(issuer + '/.well-known/jwks', { redirect: 'error' });
+  const response = await fetch(issuer + '/.well-known/jwks', { redirect: 'manual' });
   if (!response.ok) return false;
   const { keys } = await response.json();
   const jwk = keys.find(key => key.kid === header.kid && key.kty === 'RSA');
@@ -81,12 +81,12 @@ async function storageRequest(env, request) {
     'Content-Type': 'application/json',
     'User-Agent': 'figurinhas-session-gate',
   };
-  const repository = await fetch(repoUrl, { headers, redirect: 'error' });
+  const repository = await fetch(repoUrl, { headers, redirect: 'manual' });
   if (!repository.ok || (await repository.json()).private !== true) return reply(503);
   const url = repoUrl + '/contents/auth/session.enc';
 
   if (request.method === 'GET') {
-    const result = await fetch(url + '?ref=main', { headers, redirect: 'error' });
+    const result = await fetch(url + '?ref=main', { headers, redirect: 'manual' });
     if (!result.ok) return reply(502);
     const file = await result.json();
     if (file.encoding !== 'base64' || file.size > maxBytes || !/^[a-f0-9]{40}$/.test(file.sha)) {
@@ -103,7 +103,7 @@ async function storageRequest(env, request) {
   if (!bytes || !isVault(bytes)) return reply(400);
   // GitHub keeps the previous ciphertext in Git history and checks the blob SHA on update.
   const result = await fetch(url, {
-    method: 'PUT', headers, redirect: 'error',
+    method: 'PUT', headers, redirect: 'manual',
     body: JSON.stringify({
       message: 'Atualiza sessão cifrada do bot', branch: 'main', sha,
       content: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
