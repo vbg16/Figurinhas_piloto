@@ -8,6 +8,7 @@
  *    └─ 134 FutureProofMessage
  *         └─ 1 Message
  *              └─ 26 StickerMessage (WebP animado)
+ *                   ├─ 24: 0 (campo observado nas mensagens de clientes atuais)
  *                   └─ 26 AudioMessage (Ogg/Opus + streamingSidecar)
  *
  * Esses dois campos não existem no protobuf do Baileys 7.0.0-rc14, então os bytes são
@@ -21,6 +22,7 @@ import {
 } from '@whiskeysockets/baileys';
 
 const FIELD_STICKER = 26;          // Message.stickerMessage
+const FIELD_STICKER_SOUND_FLAG = 24; // Campo desconhecido pelo proto do Baileys; aparece como 0 nas mensagens atuais
 const FIELD_STICKER_AUDIO = 26;    // StickerMessage.<áudio>, ausente no proto do Baileys
 const FIELD_SOUND_WRAPPER = 134;   // Message.<FutureProofMessage da figurinha sonora>, ausente no proto do Baileys
 const FIELD_FUTURE_PROOF_MESSAGE = 1;
@@ -50,10 +52,16 @@ function lengthField(field: number, payload: Uint8Array): Buffer {
   return Buffer.concat([varint(field * 8 + 2), varint(payload.length), payload]);
 }
 
+/** Campo protobuf do tipo varint, usado pelo marcador 24 = 0 da figurinha sonora. */
+function varintField(field: number, value: number): Buffer {
+  return Buffer.concat([varint(field * 8), varint(value)]);
+}
+
 /** Bytes do FutureProofMessage que vai no campo 134. */
 export function buildSoundStickerWrapper(sticker: proto.Message.IStickerMessage, audio: proto.Message.IAudioMessage): Buffer {
   const stickerBytes = Buffer.concat([
     proto.Message.StickerMessage.encode(sticker).finish(),
+    varintField(FIELD_STICKER_SOUND_FLAG, 0),
     lengthField(FIELD_STICKER_AUDIO, proto.Message.AudioMessage.encode(audio).finish()),
   ]);
   const innerMessage = lengthField(FIELD_STICKER, stickerBytes);

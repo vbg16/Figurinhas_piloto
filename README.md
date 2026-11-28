@@ -127,7 +127,7 @@ O áudio sai em **Ogg/Opus mono 48 kHz**, o formato das mensagens de voz, que to
 
 ### A figurinha com som no protocolo
 
-A figurinha e o áudio sobem como mídias separadas. O áudio recebe um `streamingSidecar` (HMAC-SHA256 de cada bloco de 64 KiB do arquivo cifrado, truncado em 10 bytes). A mensagem vai assim:
+A figurinha e o áudio sobem como mídias separadas. O áudio recebe um `streamingSidecar` (HMAC-SHA256 de cada bloco de 64 KiB do arquivo cifrado, truncado em 10 bytes). A mensagem leva o marcador `StickerMessage.24 = 0`, observado nas mensagens dos clientes atuais, e vai assim:
 
 ```
 Message
