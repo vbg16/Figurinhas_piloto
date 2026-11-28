@@ -1,0 +1,40 @@
+name: Verificar e iniciar bot
+
+on:
+  schedule:
+    # Evita o pico de agendamentos no começo de cada hora.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: whatsapp-bot-watchdog
+  cancel-in-progress: false
+
+jobs:
+  verificar:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Iniciar o bot se não houver uma execução ativa
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          queued=$(gh api "repos/${REPOSITORY}/actions/workflows/bot-aprovado.yml/runs?status=queued&per_page=1" --jq '.total_count')
+          running=$(gh api "repos/${REPOSITORY}/actions/workflows/bot-aprovado.yml/runs?status=in_progress&per_page=1" --jq '.total_count')
+
+          if [ "$queued" -gt 0 ] || [ "$running" -gt 0 ]; then
+            echo "O bot já está iniciado ou aguardando um runner. Nenhuma ação necessária."
+            exit 0
+          fi
+
+          echo "Não há execução ativa; iniciando o bot na branch main."
+          gh api --method POST "repos/${REPOSITORY}/actions/workflows/bot-aprovado.yml/dispatches" -f ref=main

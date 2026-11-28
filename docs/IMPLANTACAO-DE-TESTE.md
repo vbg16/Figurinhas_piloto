@@ -23,9 +23,10 @@ Esta cópia parte do código original, preserva a licença MIT e pode ser public
 ## Aprovação, execução e recuperação
 
 1. Revise o commit, incluindo dependências e workflows. Aguarde o workflow **testes** passar para o mesmo SHA em `main`. Cadastre esse SHA no Worker só após a revisão e os testes.
-2. Execute **Bot aprovado (teste manual)**. Quando aparecer **Bot conectado**, envie um vídeo de teste com `!som`. Após cinco minutos o bot encerra, pede outro token OIDC e salva a sessão cifrada. Mantenha as outras cópias do bot de teste desligadas enquanto a execução estiver ativa.
-3. Confirme o commit do novo arquivo no repositório privado e execute novamente para confirmar que a sessão é reutilizada. Repita com o SHA removido da lista e confirme a recusa antes da leitura da sessão.
-4. Simule uma recuperação usando apenas dados de teste. Identifique o commit anterior válido no repositório privado, restaure somente `auth/session.enc` desse commit em um **novo commit** e repita a execução aprovada. Preserve a senha correspondente. Para recuperar, pause novas execuções até terminar a restauração.
+2. Execute **Bot aprovado (teste manual)** para iniciar imediatamente. O processo fica online por até 5 h 55 min, salva a sessão cifrada e encerra antes do limite de seis horas do runner.
+3. O workflow **Verificar e iniciar bot** também confere, a cada hora, se há uma execução do bot em andamento ou aguardando runner. Se não houver, ele inicia uma nova execução na branch `main`. O agendamento pode atrasar; assim, o Actions não funciona como um serviço de disponibilidade contínua e pode haver uma pausa até a próxima verificação.
+4. Confirme o commit do novo arquivo no repositório privado e execute novamente para confirmar que a sessão é reutilizada. Repita com o SHA removido da lista e confirme a recusa antes da leitura da sessão.
+5. Simule uma recuperação usando apenas dados de teste. Identifique o commit anterior válido no repositório privado, restaure somente `auth/session.enc` desse commit em um **novo commit** e repita a execução aprovada. Preserve a senha correspondente. Para recuperar, pause novas execuções até terminar a restauração.
 
 O Worker rejeita atualizações com uma versão antiga e o GitHub mantém versões anteriores no histórico privado. O Worker valida o formato externo do arquivo, mas não possui a senha para verificar a integridade do conteúdo cifrado. Uma execução aprovada comprometida pode acessar a sessão durante o teste.
 
