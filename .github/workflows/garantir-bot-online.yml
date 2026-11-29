@@ -2,8 +2,8 @@ name: Verificar e iniciar bot
 
 on:
   schedule:
-    # Evita o pico de agendamentos no começo de cada hora.
-    - cron: '17 * * * *'
+    # Verifica nos minutos 00, 15, 30 e 45 de cada hora.
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
