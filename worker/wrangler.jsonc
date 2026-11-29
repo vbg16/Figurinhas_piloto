@@ -2,7 +2,19 @@
   "name": "figurinhas-session-gate",
   "main": "session-gate.mjs",
   "compatibility_date": "2026-11-27",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "preview_urls": false,
-  "observability": { "enabled": false }
+  "observability": {
+    "enabled": false
+  },
+  "vars": {
+    "APPROVED_SHAS": "3959e3a47a0fbac0699ff4f000219c15941ac37e, 7ac73aac507b5d07c9300f159ca4e451f20f4164",
+    "OIDC_AUDIENCE": "https://figurinhas-session-gate.vbg-brumgoes.workers.dev",
+    "PUBLIC_OWNER_ID": "126519666",
+    "PUBLIC_REPOSITORY": "vbg16/Figurinhas_piloto",
+    "PUBLIC_REPOSITORY_ID": "1475181202",
+    "STORAGE_REPOSITORY": "vbg16/Figurinhas_animadas"
+  }
 }
