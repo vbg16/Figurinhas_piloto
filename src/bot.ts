@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import makeWASocket, {
-  DisconnectReason, downloadMediaMessage, jidDecode, normalizeMessageContent, useMultiFileAuthState,
+  DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, jidDecode, normalizeMessageContent, useMultiFileAuthState,
   type WAMessage, type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -27,6 +27,9 @@ const MAX_AGE_SECONDS = 5 * 60;
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 let socket: WASocket;
 let reconnectAttempt = 0;
+let incompatibleVersionAttempts = 0;
+// Resolve once per process; all reconnects use the same protocol version.
+let connectionVersion: [number, number, number];
 let reconnectTimer: NodeJS.Timeout | undefined;
 let stopping = false;
 
@@ -216,7 +219,7 @@ async function onMessage(message: WAMessage): Promise<void> {
 async function connect(): Promise<void> {
   await mkdir(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const current = makeWASocket({ auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
+  const current = makeWASocket({ version: connectionVersion, auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
   socket = current;
   current.ev.on('creds.update', () => { saveCreds().catch(error => logError('Não consegui salvar a sessão:', error)); });
   current.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
@@ -233,11 +236,16 @@ async function connect(): Promise<void> {
     }
     if (connection === 'open') {
       reconnectAttempt = 0;
+      incompatibleVersionAttempts = 0;
       markConnected();
       log(`Bot conectado. Comandos: !som, !fig, !ajuda. ${ALLOWED.size ? `Liberado para ${ALLOWED.size} número(s).` : 'Liberado para todos.'}`);
     }
     if (connection === 'close' && !stopping && socket === current) {
       const status = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+      if (status === 405 && ++incompatibleVersionAttempts >= 3) {
+        logError(`O WhatsApp recusou a versão ${connectionVersion.join('.')} em três tentativas (405). Encerrando; a sessão foi preservada.`);
+        process.exit(1);
+      }
       if (status === DisconnectReason.loggedOut) {
         logError(`O celular desconectou o bot. Apague a pasta "${AUTH_DIR}" e rode de novo para gerar outro QR.`);
         process.exit(1);
@@ -285,4 +293,13 @@ if (problems.length) {
   console.error('Instale um FFmpeg completo (ex.: https://www.gyan.dev/ffmpeg/builds/ no Windows, "apt install ffmpeg" no Linux, "brew install ffmpeg" no macOS).');
   process.exit(1);
 }
+// The bundled rc14 protocol version can be rejected by WhatsApp with status 405.
+// Fetch a current revision once, with a timeout; never silently reuse a stale fallback.
+const latest = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(15_000) });
+if (!latest.isLatest || !latest.version.every(n => Number.isSafeInteger(n) && n >= 0)) {
+  logError('Não foi possível consultar a versão atual do WhatsApp Web. Sessão preservada; tente novamente mais tarde.');
+  process.exit(1);
+}
+connectionVersion = latest.version;
+log(`Versão WhatsApp Web: ${connectionVersion.join('.')}`);
 await connect();
