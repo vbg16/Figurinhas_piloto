@@ -9,6 +9,9 @@ export const MAX_STATIC_BYTES = 100_000;
 export const MAX_ANIMATED_BYTES = 500_000;
 export const MAX_SECONDS = 10;
 export const MAX_INPUT_BYTES = 16 * 1024 * 1024;
+/** 50 MP cobre fotos comuns de 48 MP com margem para os limites da resolução. */
+export const MAX_INPUT_PIXELS = 50_000_000;
+export const MAX_INPUT_DIMENSION = 8_192;
 export const MAX_AUDIO_BYTES = 256_000;
 
 /** Espaço guardado para o bloco EXIF com nome do pacote. */
@@ -64,6 +67,15 @@ function withMetadata(webp: Buffer, meta?: StickerMetadata): Buffer {
 function checkInput(input: Buffer): void {
   if (!input.length) throw new ConversionError('O arquivo veio vazio.');
   if (input.length > MAX_INPUT_BYTES) throw new ConversionError('O arquivo passa de 16 MB.');
+}
+
+/** Impede que um arquivo pequeno force o FFmpeg a decodificar uma imagem enorme. */
+export function assertSupportedResolution(width?: number, height?: number): void {
+  if (typeof width !== 'number' || typeof height !== 'number'
+    || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
+    throw new ConversionError('Não consegui identificar a resolução desse arquivo.');
+  if (width > MAX_INPUT_DIMENSION || height > MAX_INPUT_DIMENSION || width * height > MAX_INPUT_PIXELS)
+    throw new ConversionError('A resolução passa do limite de 50 megapixels e 8192 pixels por lado.');
 }
 
 /** Primeira etapa: só ajusta o enquadramento (o resto fica para os degraus). */
@@ -124,6 +136,7 @@ export async function createStaticSticker(input: Buffer, fit: FitMode = 'cortar'
     await writeFile(source, input);
     const info = await probe(source);
     if (!info.hasVideo) throw new ConversionError('Não encontrei uma imagem nesse arquivo.');
+    assertSupportedResolution(info.width, info.height);
     const S = STICKER_SIZE;
     const filter = fit === 'cortar'
       ? `scale=${S}:${S}:force_original_aspect_ratio=increase:flags=lanczos,crop=${S}:${S},setsar=1`
@@ -162,6 +175,7 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
     await writeFile(source, input);
     const info = await timed('analisar', () => probe(source));
     if (!info.hasVideo) throw new ConversionError('Não encontrei vídeo nesse arquivo.');
+    assertSupportedResolution(info.width, info.height);
     const seconds = Math.min(MAX_SECONDS, info.durationSec ?? MAX_SECONDS);
     if (seconds < 0.2) throw new ConversionError('O vídeo é curto demais (mínimo 0,2 s).');
 
@@ -172,58 +186,71 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
         (error: Error) => ({ audio: undefined, silent: false, error }))
       : undefined;
 
-    // 1. Intermediário: enquadrado em 512, no máximo 15 quadros/s, só os primeiros 10 s.
-    const baseFps = Math.min(15, Math.round(info.fps ?? 15)) || 15;
-    await timed('decodificar', () => ffmpeg(['-loglevel', 'error', '-t', seconds.toFixed(3), '-i', source,
-      '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', framingFilter(fit, baseFps),
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', '-pix_fmt', 'yuv444p', base], 120_000)
-      .catch((error: unknown) => {
-        throw error instanceof ToolError && !/não foi encontrado/.test(error.message)
-          ? new ConversionError('Não consegui ler o vídeo. Ele pode estar corrompido ou num formato não suportado.') : error;
-      }));
-    const baseInfo = await probe(base);
-    const w = baseInfo.width ?? STICKER_SIZE, h = baseInfo.height ?? STICKER_SIZE;
+    const createSticker = async (): Promise<{ sticker: Buffer; durationMs: number }> => {
+      // 1. Intermediário: enquadrado em 512, no máximo 15 quadros/s, só os primeiros 10 s.
+      const baseFps = Math.min(15, Math.round(info.fps ?? 15)) || 15;
+      await timed('decodificar', () => ffmpeg(['-loglevel', 'error', '-t', seconds.toFixed(3), '-i', source,
+        '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', framingFilter(fit, baseFps),
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', '-pix_fmt', 'yuv444p', base], 120_000)
+        .catch((error: unknown) => {
+          throw error instanceof ToolError && !/não foi encontrado/.test(error.message)
+            ? new ConversionError('Não consegui ler o vídeo. Ele pode estar corrompido ou num formato não suportado.') : error;
+        }));
+      const baseInfo = await probe(base);
+      const w = baseInfo.width ?? STICKER_SIZE, h = baseInfo.height ?? STICKER_SIZE;
 
-    // 2. Estimativa: amostra de três janelas curtas (começo, meio, fim), ~1,5 s de vídeo.
-    //    Busca binária pelo melhor degrau que deve caber: 2–3 amostras em vez de codificar tudo.
-    let first = 0;
-    if (seconds > 3) {
-      const win = 0.5, mid = seconds / 2 - win / 2, end = seconds - win;
-      // Entre aspas simples as vírgulas fazem parte da expressão, não separam filtros.
-      const select = `select='between(t,0,${win})+between(t,${mid.toFixed(2)},${(mid + win).toFixed(2)})+between(t,${end.toFixed(2)},${seconds.toFixed(2)})',setpts=N/${baseFps}/TB`;
-      const fitsEstimate = async (i: number) => {
-        const size = await encodeWebp(base, join(dir, `amostra-${i}.webp`), stepFilter(fit, LADDER[i]!, w, h, select), LADDER[i]![1], 60_000);
-        return size * seconds / (3 * win) <= limit * 0.85;
-      };
-      // Duas rodadas de duas amostras em paralelo (7 degraus):
-      //   1ª: degraus 1 e 4. Se o 1 cabe, pronto (vídeos leves param aqui).
-      //   2ª: degraus 2 e 3 (se o 4 cabe) ou 5 e 6 (se não); o 7 é o último recurso.
-      first = await timed('estimar', async () => {
-        const check = (steps: number[]) => Promise.all(steps.map(fitsEstimate));
-        const [top, middle] = await check([0, 3]);
-        if (top) return 0;
-        const [a, b] = await check(middle ? [1, 2] : [4, 5]);
-        if (middle) return a ? 1 : b ? 2 : 3;
-        return a ? 4 : b ? 5 : 6;
-      });
+      // 2. Estimativa: amostra de três janelas curtas (começo, meio, fim), ~1,5 s de vídeo.
+      //    Busca binária pelo melhor degrau que deve caber: 2–3 amostras em vez de codificar tudo.
+      let first = 0;
+      if (seconds > 3) {
+        const win = 0.5, mid = seconds / 2 - win / 2, end = seconds - win;
+        // Entre aspas simples as vírgulas fazem parte da expressão, não separam filtros.
+        const select = `select='between(t,0,${win})+between(t,${mid.toFixed(2)},${(mid + win).toFixed(2)})+between(t,${end.toFixed(2)},${seconds.toFixed(2)})',setpts=N/${baseFps}/TB`;
+        const fitsEstimate = async (i: number) => {
+          const size = await encodeWebp(base, join(dir, `amostra-${i}.webp`), stepFilter(fit, LADDER[i]!, w, h, select), LADDER[i]![1], 60_000);
+          return size * seconds / (3 * win) <= limit * 0.85;
+        };
+        // Duas rodadas de duas amostras em paralelo (7 degraus):
+        //   1ª: degraus 1 e 4. Se o 1 cabe, pronto (vídeos leves param aqui).
+        //   2ª: degraus 2 e 3 (se o 4 cabe) ou 5 e 6 (se não); o 7 é o último recurso.
+        first = await timed('estimar', async () => {
+          const check = (steps: number[]) => Promise.all(steps.map(fitsEstimate));
+          const [top, middle] = await check([0, 3]);
+          if (top) return 0;
+          const [a, b] = await check(middle ? [1, 2] : [4, 5]);
+          if (middle) return a ? 1 : b ? 2 : 3;
+          return a ? 4 : b ? 5 : 6;
+        });
+      }
+
+      // 3. Codificação final; valida também o tamanho depois de anexar o EXIF.
+      let sticker: Buffer | undefined;
+      for (let i = first; i < LADDER.length && !sticker; i++) {
+        const output = join(dir, `final-${i}.webp`), step = LADDER[i]!;
+        const size = await timed(`codificar (degrau ${i + 1})`, () => encodeWebp(base, output, stepFilter(fit, step, w, h), step[1]));
+        if (size <= limit) {
+          const candidate = withMetadata(await readFile(output), options.meta);
+          if (candidate.length <= MAX_ANIMATED_BYTES) sticker = candidate;
+        }
+      }
+      if (!sticker) throw new ConversionError('Não consegui deixar a animação abaixo de 500 KB. Tente um trecho mais curto.');
+
+      const webp = inspectWebp(sticker);
+      if (!webp.animated || webp.frames < 2) throw new ConversionError('Esse vídeo é curto ou parado demais para virar animação.');
+      if (webp.width !== STICKER_SIZE || webp.height !== STICKER_SIZE) throw new ToolError(`Figurinha saiu com ${webp.width}×${webp.height}.`);
+      return { sticker, durationMs: webp.durationMs };
+    };
+
+    let converted: { sticker: Buffer; durationMs: number };
+    try {
+      converted = await createSticker();
+    } finally {
+      // A extração usa os mesmos arquivos temporários; não os remova enquanto o FFmpeg roda.
+      await audioTask;
     }
-
-    // 3. Codificação final no degrau escolhido; se a estimativa errou, desce um degrau.
-    let sticker: Buffer | undefined;
-    for (let i = first; i < LADDER.length && !sticker; i++) {
-      const output = join(dir, `final-${i}.webp`), step = LADDER[i]!;
-      const size = await timed(`codificar (degrau ${i + 1})`, () => encodeWebp(base, output, stepFilter(fit, step, w, h), step[1]));
-      if (size <= limit) sticker = withMetadata(await readFile(output), options.meta);
-    }
-    if (!sticker) throw new ConversionError('Não consegui deixar a animação abaixo de 500 KB. Tente um trecho mais curto.');
-
-    const webp = inspectWebp(sticker);
-    if (!webp.animated || webp.frames < 2) throw new ConversionError('Esse vídeo é curto ou parado demais para virar animação.');
-    if (webp.width !== STICKER_SIZE || webp.height !== STICKER_SIZE) throw new ToolError(`Figurinha saiu com ${webp.width}×${webp.height}.`);
-
     const audio = await audioTask;
     return {
-      sticker, animated: true, durationMs: webp.durationMs,
+      sticker: converted.sticker, animated: true, durationMs: converted.durationMs,
       trimmed: (info.durationSec ?? 0) > MAX_SECONDS + 0.05, hasAudio: info.hasAudio,
       audio: audio?.audio, audioSilent: audio?.silent, audioError: audio?.error,
     };

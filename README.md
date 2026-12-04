@@ -29,7 +29,7 @@ você:  [vídeo do seu gato miando]  !som
 bot:   ⏳ … 🔊  [figurinha animada do gato, miando]
 ```
 
-Ele roda no seu computador ou servidor, conectado a um número de WhatsApp como um "aparelho conectado". Qualquer pessoa (ou só quem você liberar) manda um vídeo para esse número e recebe a figurinha com áudio de volta, no privado ou em grupos.
+Ele roda no seu computador ou servidor, conectado a um número de WhatsApp como um "aparelho conectado". Qualquer pessoa pode mandar um vídeo para esse número e receber a figurinha com áudio de volta, no privado ou em grupos.
 
 ## Recursos
 
@@ -48,11 +48,15 @@ Ele roda no seu computador ou servidor, conectado a um número de WhatsApp como 
 |---|---|
 | `!som` (ou `!fs`) | Figurinha animada **com som**. Mande o vídeo com essa legenda ou responda a um vídeo com `!som`. |
 | `!fig` (ou `!f`, `!s`) | Figurinha comum, sem som, de foto, vídeo ou GIF. |
+| `.save` | Responda a uma mensagem para copiar texto ou mídia ao privado do bot. |
+| `.vv` | Responda a uma mídia de visualização única para reenviá-la como mídia normal. Use `.vv me` para mandá-la ao privado do bot. |
 | `!ajuda` | Lista os comandos. |
 
 - `!som inteiro` / `!fig inteiro`: mantém a imagem toda (bordas transparentes) em vez de cortar.
 - Reações do bot: ⏳ processando · 🔊 saiu com som · ✅ saiu sem som · ❌ erro.
-- Limites: usa os primeiros **10 segundos** do vídeo; arquivo de até **16 MB**.
+- Limites: usa os primeiros **10 segundos** do vídeo; arquivo de até **16 MB**; resolução de até **50 megapixels** e 8192 px por lado. Isso cobre fotos comuns de alta resolução de até 48 MP, como as do iPhone 18 Pro; panoramas de até 63 MP podem ser recusados.
+- Para `.vv`, o bot precisa estar conectado quando a mídia de visualização única chega. A cópia fica apenas em memória, limitada a 32 MB e expira após 24 horas ou quando o processo reinicia.
+- Mais detalhes, exemplos e limitações: [comandos de salvamento](docs/COMANDOS-SALVAMENTO.md).
 
 ## Instalação
 
@@ -83,7 +87,6 @@ Pronto: mande um vídeo com a legenda `!som` para o número do bot.
 
 | Variável | Padrão | Para quê |
 |---|---|---|
-| `ALLOWED_NUMBERS` | vazio (todos) | Números que podem usar o bot (só dígitos, com DDI e DDD, separados por vírgula). Ex.: `5511999998888`. |
 | `STICKER_PACK_NAME` | `Criada por Dexter` | Nome que aparece ao tocar na figurinha. |
 | `STICKER_PUBLISHER` | vazio | Autor mostrado ao lado do nome. |
 | `AUTH_DIR` | `./sessao` | Onde a sessão do WhatsApp é salva. |
@@ -152,7 +155,7 @@ O campo 134 e o `StickerMessage.26` não existem no protobuf do [Baileys](https:
 | [`src/qr-page.ts`](src/qr-page.ts) | Página local com o QR de vinculação |
 
 ```bash
-npm run converter -- video.mp4 [--inteiro]   # gera saida/video.webp e saida/video.ogg, sem WhatsApp
+npm run converter -- video.mp4 [--inteiro] [--force]  # recusa sobrescrita; --force substitui
 npm run bench -- video.mp4                   # mede o tempo de cada etapa
 npm run check                                # tipos + testes (os testes usam o FFmpeg)
 ```
@@ -163,7 +166,7 @@ npm run check                                # tipos + testes (os testes usam o 
 Rode este bot, mande um vídeo para o número dele com a legenda `!som` e use a figurinha que voltar: dá para reencaminhá-la para outras conversas.
 
 **Funciona em grupo?**
-Sim. Qualquer participante pode mandar `!som` com um vídeo ou respondendo a um vídeo do grupo (respeitando `ALLOWED_NUMBERS`, se configurado).
+Sim. Qualquer participante pode mandar `!som` com um vídeo ou respondendo a um vídeo do grupo.
 
 **Por que a figurinha chegou sem som?**
 O bot responde com o motivo: o vídeo não tinha áudio, o áudio era mudo, ou o WhatsApp recusou a versão com som. Nesse caso ele manda a versão sem som para você não ficar sem nada.
@@ -180,7 +183,7 @@ Sim, o bot precisa estar rodando para responder. Para ficar 24 h, rode num servi
 |---|---|
 | "O FFmpeg instalado não tem o encoder…" | Instale um build completo do FFmpeg (veja Requisitos). |
 | QR não aparece | Abra http://localhost:3999 no navegador. |
-| Bot não responde | Rode com `DEBUG=true` e veja se as mensagens chegam; confira `ALLOWED_NUMBERS`. |
+| Bot não responde | Rode com `DEBUG=true` e veja se as mensagens chegam; confira se o bot está conectado à internet e ao WhatsApp. |
 | "Outra cópia do bot abriu esta mesma sessão" | Só pode haver um bot rodando por sessão. Feche o outro. |
 | "O celular desconectou o bot" | Apague a pasta `sessao/` e escaneie o QR de novo. |
 

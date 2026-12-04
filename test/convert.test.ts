@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createAnimatedSticker, createStaticSticker, MAX_ANIMATED_BYTES, MAX_STATIC_BYTES } from '../src/convert.js';
+import { assertSupportedResolution, createAnimatedSticker, createStaticSticker, MAX_ANIMATED_BYTES, MAX_STATIC_BYTES } from '../src/convert.js';
 import { ConversionError, probe, runFull, withTempDir } from '../src/ffmpeg.js';
 import { syntheticImage, syntheticVideo } from './helpers.js';
 
@@ -64,6 +64,18 @@ test('com withAudio, o áudio sai junto: Ogg/Opus mono com a duração da figuri
   });
 });
 
+test('falha na imagem aguarda a extração paralela de áudio antes da limpeza temporária', async () => {
+  let audioStepFinished = false;
+  await assert.rejects(createAnimatedSticker(await syntheticVideo(3), {
+    withAudio: true,
+    onStep: step => {
+      if (step === 'áudio') audioStepFinished = true;
+      if (step === 'decodificar') throw new Error('falha de teste após a decodificação');
+    },
+  }), /falha de teste/);
+  assert.equal(audioStepFinished, true);
+});
+
 test('sem withAudio não extrai áudio; vídeo sem faixa de áudio é avisado', async () => {
   const plain = await createAnimatedSticker(await syntheticVideo(2));
   assert.equal(plain.hasAudio, true);
@@ -95,6 +107,14 @@ test('vídeo pesado (mais longo que 3 s, muito movimento) cabe em 500 KB e usa a
   assert.equal(steps.filter(s => s.startsWith('codificar')).length >= 1, true);
 });
 
+test('metadados grandes não fazem a figurinha animada ultrapassar 500 KB', async () => {
+  const video = await syntheticVideo(1, false, 128);
+  await assert.rejects(
+    createAnimatedSticker(video, { meta: { packName: 'x'.repeat(MAX_ANIMATED_BYTES) } }),
+    ConversionError,
+  );
+});
+
 test('arquivo que não é vídeo vira erro amigável', async () => {
   await assert.rejects(createAnimatedSticker(Buffer.from('isto não é um vídeo'.repeat(50))), ConversionError);
   await assert.rejects(createAnimatedSticker(Buffer.alloc(0)), /vazio/);
@@ -111,4 +131,11 @@ test('foto vira figurinha estática 512×512 até 100 KB', async () => {
     assert.equal(info.width, 512);
     assert.equal(info.height, 512);
   });
+});
+
+test('aceita foto comum de 48 MP e recusa resoluções acima do limite antes de decodificar', () => {
+  assert.doesNotThrow(() => assertSupportedResolution(8064, 6048));
+  assert.throws(() => assertSupportedResolution(8192, 8192), /50 megapixels/);
+  assert.throws(() => assertSupportedResolution(9000, 3000), /8192 pixels por lado/);
+  assert.throws(() => assertSupportedResolution(undefined, 6000), /identificar a resolução/);
 });

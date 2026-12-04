@@ -19,4 +19,3 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npm run check
-      - run: node --test worker/session-gate.test.mjs

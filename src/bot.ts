@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import makeWASocket, {
-  DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, jidDecode, normalizeMessageContent, useMultiFileAuthState,
+  DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, normalizeMessageContent, useMultiFileAuthState,
   type WAMessage, type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -10,13 +10,12 @@ import { createAnimatedSticker, createStaticSticker, MAX_INPUT_BYTES, type Stick
 import { checkTools, ConversionError, ToolError } from './ffmpeg.js';
 import { JobQueue, TimeoutError } from './queue.js';
 import { markConnected, setQr, startQrPage } from './qr-page.js';
-import { sendSoundSticker } from './sound-sticker.js';
+import { sendSoundSticker, SoundStickerDeliveryError } from './sound-sticker.js';
+import { cacheIncomingViewOnce, consumeGeneratedSavedMessage, handleSavedMessage, isViewOnceMessage, ViewOnceCache } from './saved-messages.js';
 
 // ---------------------------------------------------------------- configuração (.env)
 const AUTH_DIR = process.env.AUTH_DIR || './sessao';
 const QR_PORT = Number(process.env.QR_PORT || 3999);
-/** Números (DDI+DDD+número, só dígitos) que podem usar o bot. Vazio = qualquer pessoa. */
-const ALLOWED = new Set((process.env.ALLOWED_NUMBERS ?? '').split(/[,;\s]+/).map(n => n.replace(/\D/g, '')).filter(Boolean));
 /** Nome mostrado ao tocar na figurinha (metadados EXIF). */
 const STICKER_META = { packName: process.env.STICKER_PACK_NAME ?? 'Criada por Dexter', publisher: process.env.STICKER_PUBLISHER ?? '' };
 /** DEBUG=true registra a chegada de cada mensagem e o tempo das etapas (sem conteúdo nem números). */
@@ -41,32 +40,13 @@ const queue = new JobQueue(MAX_PENDING, 3 * 60_000, error => logError('Pedido in
 // ---------------------------------------------------------------- utilidades
 
 const handled = new Set<string>();
+const viewOnceCache = new ViewOnceCache();
 function firstTime(message: WAMessage): boolean {
   const id = `${message.key.remoteJid}|${message.key.id}`;
   if (handled.has(id)) return false;
   handled.add(id);
   if (handled.size > 2000) handled.delete(handled.values().next().value!);
   return true;
-}
-
-/** Telefone de quem mandou a mensagem, resolvendo o formato @lid quando preciso. */
-async function senderPhone(message: WAMessage): Promise<string | undefined> {
-  const key = message.key;
-  const group = key.remoteJid?.endsWith('@g.us');
-  const candidates = group ? [key.participantAlt, key.participant] : [key.remoteJidAlt, key.remoteJid];
-  for (const jid of candidates) if (jid?.endsWith('@s.whatsapp.net')) return jidDecode(jid)?.user;
-  const lid = candidates.find(jid => jid?.endsWith('@lid'));
-  if (lid) {
-    const pn = await socket.signalRepository.lidMapping.getPNForLID(lid).catch(() => null);
-    if (pn) return jidDecode(pn)?.user;
-  }
-  return undefined;
-}
-
-async function allowed(message: WAMessage): Promise<boolean> {
-  if (message.key.fromMe || !ALLOWED.size) return true;
-  const phone = await senderPhone(message);
-  return !!phone && ALLOWED.has(phone);
 }
 
 async function reply(message: WAMessage, text: string): Promise<void> {
@@ -79,7 +59,7 @@ async function react(message: WAMessage, emoji: string): Promise<void> {
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Tenta de novo uma vez (rede instável, upload que caiu). Erros de conversão não são repetidos. */
+/** Repete uma leitura de mídia uma vez; não usar para envios, cujo resultado pode ser incerto. */
 async function retryOnce<T>(work: () => Promise<T>, label: string): Promise<T> {
   try { return await work(); }
   catch (error) {
@@ -116,8 +96,8 @@ function friendlyError(error: unknown): string {
 // ---------------------------------------------------------------- pedidos
 
 async function sendPlainSticker(message: WAMessage, result: StickerResult): Promise<void> {
-  await retryOnce(() => socket.sendMessage(message.key.remoteJid!,
-    { sticker: result.sticker, isAnimated: result.animated, width: 512, height: 512 }, { quoted: message }), 'Envio da figurinha');
+  await socket.sendMessage(message.key.remoteJid!,
+    { sticker: result.sticker, isAnimated: result.animated, width: 512, height: 512 }, { quoted: message });
 }
 
 /** Tenta a figurinha com som; devolve um aviso se precisou cair para a versão sem som. */
@@ -129,10 +109,11 @@ async function trySoundSticker(message: WAMessage, media: MediaSource, result: S
     return { sent: false, notice: 'Não consegui extrair o áudio desse vídeo, então mandei sem som.' };
   }
   try {
-    await retryOnce(() => sendSoundSticker(socket, message.key.remoteJid!,
-      { sticker: result.sticker, audio: result.audio!, durationMs: result.durationMs, quoted: message }), 'Envio com som');
+    await sendSoundSticker(socket, message.key.remoteJid!,
+      { sticker: result.sticker, audio: result.audio!, durationMs: result.durationMs, quoted: message });
     return { sent: true };
   } catch (error) {
+    if (error instanceof SoundStickerDeliveryError) throw error;
     logError('Falha no envio com som:', error);
     return { sent: false, notice: 'O WhatsApp recusou a versão com som, então mandei sem som.' };
   }
@@ -140,6 +121,10 @@ async function trySoundSticker(message: WAMessage, media: MediaSource, result: S
 
 async function handle(command: Command, text: string, message: WAMessage): Promise<void> {
   if (command === 'ajuda') { await reply(message, HELP_TEXT); return; }
+  if (command === 'save' || command === 'vv') {
+    await handleSavedMessage(command, text, message, { socket, cache: viewOnceCache, download, reply, react, logError });
+    return;
+  }
   const media = findMedia(message);
   if (!media) {
     await reply(message, command === 'som'
@@ -202,13 +187,23 @@ async function onMessage(message: WAMessage): Promise<void> {
   if (!message.message || message.key.remoteJid === 'status@broadcast') return;
   const sentAt = Number(message.messageTimestamp ?? 0);
   if (sentAt && Date.now() / 1000 - sentAt > MAX_AGE_SECONDS) return; // não processa mensagens antigas ao reconectar
+  if (!firstTime(message)) return;
   const text = messageText(normalizeMessageContent(message.message));
   const command = parseCommand(text);
-  if (!command || !firstTime(message)) return;
-  if (!(await allowed(message))) return;
-
+  const viewOnce = isViewOnceMessage(message);
+  if (!command && !viewOnce) return;
+  if (viewOnce && !message.key.fromMe) {
+    try {
+      const cached = await cacheIncomingViewOnce(message, viewOnceCache, download);
+      if (!cached) log('Mídia view-once não entrou no cache por exceder o limite configurado.');
+    } catch (error) {
+      logError('Não consegui guardar a mídia view-once recebida:', error instanceof Error ? error.message : error);
+    }
+  }
+  if (!command) return;
   const owner = `${message.key.remoteJid}|${message.key.participant ?? ''}|${message.key.fromMe ? 'eu' : ''}`;
   const result = queue.add(owner, () => handle(command, text, message));
+  if (result.status === 'closed') return;
   if (result.status === 'full') await reply(message, 'Estou com muitos pedidos agora. Tente de novo em um minuto.');
   else if (result.status === 'duplicate') await reply(message, 'Ainda estou fazendo seu pedido anterior. Espere ele chegar e mande de novo.');
   else if (result.position > 1) await reply(message, `Na fila: você é o ${result.position}º. Já já sai!`);
@@ -238,7 +233,7 @@ async function connect(): Promise<void> {
       reconnectAttempt = 0;
       incompatibleVersionAttempts = 0;
       markConnected();
-      log(`Bot conectado. Comandos: !som, !fig, !ajuda. ${ALLOWED.size ? `Liberado para ${ALLOWED.size} número(s).` : 'Liberado para todos.'}`);
+      log('Bot conectado. Comandos: !som, !fig, .save, .vv, !ajuda. Liberado para todos.');
     }
     if (connection === 'close' && !stopping && socket === current) {
       const status = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
@@ -268,6 +263,7 @@ async function connect(): Promise<void> {
     for (const message of messages) {
       if (DEBUG) logArrival(type, message);
       if (type !== 'notify' && type !== 'append') continue;
+      if (message.key.fromMe && message.key.id && consumeGeneratedSavedMessage(message.key.id)) continue;
       onMessage(message).catch(error => logError('Erro ao ler mensagem:', error));
     }
   });
@@ -278,7 +274,7 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   log(`${signal} recebido: terminando o pedido em andamento antes de sair...`);
   clearTimeout(reconnectTimer);
-  await Promise.race([queue.idle(), wait(15_000)]);
+  await Promise.race([queue.close(), wait(15_000)]);
   socket?.end(undefined);
   process.exit(0);
 }
@@ -295,7 +291,13 @@ if (problems.length) {
 }
 // The bundled rc14 protocol version can be rejected by WhatsApp with status 405.
 // Fetch a current revision once, with a timeout; never silently reuse a stale fallback.
-const latest = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(15_000) });
+let latest: Awaited<ReturnType<typeof fetchLatestWaWebVersion>>;
+try {
+  latest = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(15_000) });
+} catch (error) {
+  logError('Não foi possível consultar a versão atual do WhatsApp Web:', error);
+  process.exit(1);
+}
 if (!latest.isLatest || !latest.version.every(n => Number.isSafeInteger(n) && n >= 0)) {
   logError('Não foi possível consultar a versão atual do WhatsApp Web. Sessão preservada; tente novamente mais tarde.');
   process.exit(1);

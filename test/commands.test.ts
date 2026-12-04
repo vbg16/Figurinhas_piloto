@@ -8,6 +8,10 @@ test('reconhece comandos e apelidos, ignorando maiúsculas', () => {
   assert.equal(parseCommand('!som engraçado'), 'som');
   assert.equal(parseCommand('!fig'), 'figurinha');
   assert.equal(parseCommand('!ajuda'), 'ajuda');
+  assert.equal(parseCommand('.save'), 'save');
+  assert.equal(parseCommand('.vv me'), 'vv');
+  assert.equal(parseCommand('!save'), 'save');
+  assert.equal(parseCommand('!vv'), 'vv');
   assert.equal(parseCommand('som'), undefined);
   assert.equal(parseCommand(''), undefined);
 });
