@@ -4,6 +4,7 @@ import makeWASocket, {
   type WAMessage, type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
+import { ownQuotedMedia, downloadOwnMedia } from './own-media.js';
 import qrcode from 'qrcode-terminal';
 import { findMedia, HELP_TEXT, messageText, parseCommand, parseFit, type Command, type MediaSource } from './commands.js';
 import { createAnimatedSticker, createStaticSticker, MAX_INPUT_BYTES, type StickerResult } from './convert.js';
@@ -140,6 +141,28 @@ async function trySoundSticker(message: WAMessage, media: MediaSource, result: S
 
 async function handle(command: Command, text: string, message: WAMessage): Promise<void> {
   if (command === 'ajuda') { await reply(message, HELP_TEXT); return; }
+  if (command === 'recuperar') {
+    if (process.env.ENABLE_OWN_MEDIA_RECOVERY !== 'true' || !message.key.fromMe) return;
+    const owners = [socket.user?.id ?? '', socket.user?.lid ?? ''];
+    const source = ownQuotedMedia(message, owners);
+    if (!source) {
+      await reply(message, 'Responda a uma foto ou vídeo de visualização única de até 16 MB com !recuperar. Use somente com autorização de quem enviou.');
+      return;
+    }
+    await react(message, '⏳');
+    try {
+      const data = await downloadOwnMedia(source, { logger, reuploadRequest: socket.updateMediaMessage });
+      const content = source.message!;
+      // Return only to the owner's self-chat, without forwarding metadata or caption.
+      if (!socket.user?.id) throw new Error('Conta indisponível.');
+      await socket.sendMessage(socket.user.id, content.imageMessage ? { image: data } : { video: data });
+      await react(message, '✅');
+    } catch {
+      await reply(message, 'Não foi possível obter a mídia. Ela pode ter expirado ou não estar disponível para este aparelho.');
+      await react(message, '❌');
+    }
+    return;
+  }
   const media = findMedia(message);
   if (!media) {
     await reply(message, command === 'som'
@@ -206,6 +229,7 @@ async function onMessage(message: WAMessage): Promise<void> {
   const command = parseCommand(text);
   if (!command || !firstTime(message)) return;
   if (!(await allowed(message))) return;
+  if (command === 'recuperar' && (!message.key.fromMe || process.env.ENABLE_OWN_MEDIA_RECOVERY !== 'true')) return;
 
   const owner = `${message.key.remoteJid}|${message.key.participant ?? ''}|${message.key.fromMe ? 'eu' : ''}`;
   const result = queue.add(owner, () => handle(command, text, message));

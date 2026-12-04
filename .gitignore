@@ -10,3 +10,5 @@ sessao/
 saida/
 *.log
 .claude/
+# Sessão de implementações externas: nunca versionar.
+auth_info/
