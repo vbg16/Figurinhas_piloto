@@ -1,9 +1,10 @@
 import { normalizeMessageContent, type proto, type WAMessage } from '@whiskeysockets/baileys';
 import type { FitMode } from './convert.js';
 
-export type Command = 'som' | 'figurinha' | 'ajuda';
+export type Command = 'som' | 'figurinha' | 'ajuda' | 'recuperar';
 
 const ALIASES: Record<string, Command> = {
+  '!recuperar': 'recuperar',
   '!som': 'som', '!fs': 'som', '!figsom': 'som',
   '!fig': 'figurinha', '!figurinha': 'figurinha', '!f': 'figurinha', '!s': 'figurinha',
   '!ajuda': 'ajuda', '!help': 'ajuda', '!comandos': 'ajuda',
