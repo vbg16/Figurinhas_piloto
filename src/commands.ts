@@ -1,12 +1,14 @@
 import { normalizeMessageContent, type proto, type WAMessage } from '@whiskeysockets/baileys';
 import type { FitMode } from './convert.js';
 
-export type Command = 'som' | 'figurinha' | 'ajuda';
+export type Command = 'som' | 'figurinha' | 'ajuda' | 'save' | 'vv';
 
 const ALIASES: Record<string, Command> = {
   '!som': 'som', '!fs': 'som', '!figsom': 'som',
   '!fig': 'figurinha', '!figurinha': 'figurinha', '!f': 'figurinha', '!s': 'figurinha',
   '!ajuda': 'ajuda', '!help': 'ajuda', '!comandos': 'ajuda',
+  '.save': 'save', '!save': 'save',
+  '.vv': 'vv', '!vv': 'vv',
 };
 
 export const HELP_TEXT = [
@@ -14,6 +16,8 @@ export const HELP_TEXT = [
   '',
   '*!som* — envie um vídeo com a legenda !som, ou responda a um vídeo com !som.',
   '*!fig* — figurinha comum (sem som) de foto, vídeo ou GIF.',
+  '*.save* — responda a uma mensagem para copiá-la para o privado do bot.',
+  '*.vv* — responda a uma mídia de visualização única para reenviá-la normalmente; use *.vv me* para mandar ao privado do bot.',
   '*!ajuda* — mostra esta mensagem.',
   '',
   'A figurinha preenche o quadrado cortando as sobras. Para manter a imagem inteira, use *!som inteiro* ou *!fig inteiro*.',

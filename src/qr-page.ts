@@ -40,7 +40,15 @@ export function startQrPage(port: number): void {
   if (server) return;
   server = createServer(async (req, res) => {
     if (req.url === '/estado') {
-      const svg = state.qr ? await QRCode.toString(state.qr, { type: 'svg', margin: 1, errorCorrectionLevel: 'L' }) : undefined;
+      let svg: string | undefined;
+      try {
+        svg = state.qr ? await QRCode.toString(state.qr, { type: 'svg', margin: 1, errorCorrectionLevel: 'L' }) : undefined;
+      } catch (error) {
+        console.error('Falha ao gerar QR:', error);
+        res.writeHead(500, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ error: 'QR indisponível' }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ connected: state.connected, qr: state.qr, svg }));
       return;

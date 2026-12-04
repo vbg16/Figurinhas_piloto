@@ -16,7 +16,7 @@ Esta cópia parte do código original, preserva a licença MIT e pode ser public
 | `PUBLIC_REPOSITORY` | Nome completo `dono/repositório` do repositório público |
 | `PUBLIC_REPOSITORY_ID` | ID numérico do repositório público, como texto |
 | `PUBLIC_OWNER_ID` | ID numérico do dono do repositório público, como texto |
-| `APPROVED_SHAS` | SHAs completos revisados, separados por vírgulas. Para o piloto, mantenha apenas o SHA atual |
+| `APPROVED_SHAS` | SHAs completos revisados, separados por vírgulas. No piloto atual, mantenha os dois SHAs já aprovados; remova um apenas quando decidir revogá-lo. |
 | `STORAGE_REPOSITORY` | Nome completo do repositório privado dedicado a testes |
 | `STORAGE_TOKEN` | Secret com o token refinado do passo 3 |
 
@@ -24,7 +24,7 @@ Esta cópia parte do código original, preserva a licença MIT e pode ser public
 
 1. Revise o commit, incluindo dependências e workflows. Aguarde o workflow **testes** passar para o mesmo SHA em `main`. Cadastre esse SHA no Worker só após a revisão e os testes.
 2. Execute **Bot aprovado (teste manual)** para iniciar imediatamente. O processo fica online por até 5 h 55 min, salva a sessão cifrada e encerra antes do limite de seis horas do runner.
-3. O workflow **Verificar e iniciar bot** também confere, a cada hora, se há uma execução do bot em andamento ou aguardando runner. Se não houver, ele inicia uma nova execução na branch `main`. O agendamento pode atrasar; assim, o Actions não funciona como um serviço de disponibilidade contínua e pode haver uma pausa até a próxima verificação.
+3. O workflow **Verificar e iniciar bot** também confere, a cada 15 minutos, se há uma execução do bot em andamento ou aguardando runner. Se não houver, ele inicia uma nova execução na branch `main`. O agendamento pode atrasar; assim, o Actions não funciona como um serviço de disponibilidade contínua e pode haver uma pausa até a próxima verificação.
 4. Confirme o commit do novo arquivo no repositório privado e execute novamente para confirmar que a sessão é reutilizada. Repita com o SHA removido da lista e confirme a recusa antes da leitura da sessão.
 5. Simule uma recuperação usando apenas dados de teste. Identifique o commit anterior válido no repositório privado, restaure somente `auth/session.enc` desse commit em um **novo commit** e repita a execução aprovada. Preserve a senha correspondente. Para recuperar, pause novas execuções até terminar a restauração.
 

@@ -7,6 +7,7 @@ const authDir = path.resolve(process.env.AUTH_DIR || './sessao');
 const vaultFile = path.resolve(process.env.AUTH_VAULT_FILE || './auth/session.enc');
 const password = process.env.WA_SESSION_PASSWORD;
 const header = Buffer.from('WAS1');
+const MAX_VAULT_BYTES = 750_000;
 
 if (!['encrypt', 'decrypt'].includes(mode)) {
   console.error('Uso: node scripts/session-vault.mjs encrypt|decrypt');
@@ -40,12 +41,17 @@ if (mode === 'encrypt') {
   const key = scryptSync(password, salt, 32);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(JSON.stringify({ version: 1, files })), cipher.final()]);
+  const vault = Buffer.concat([header, salt, iv, cipher.getAuthTag(), encrypted]);
+  if (vault.length > MAX_VAULT_BYTES) {
+    console.error(`O cofre cifrado tem ${vault.length} bytes; o Worker aceita no máximo ${MAX_VAULT_BYTES.toLocaleString('pt-BR')} bytes.`);
+    process.exit(1);
+  }
   await mkdir(path.dirname(vaultFile), { recursive: true });
-  await writeFile(vaultFile, Buffer.concat([header, salt, iv, cipher.getAuthTag(), encrypted]));
+  await writeFile(vaultFile, vault);
   console.log(`Sessão criptografada em ${vaultFile} (${files.length} arquivo(s)).`);
 } else {
   const blob = await readFile(vaultFile);
-  if (blob.length < 48 || !blob.subarray(0, 4).equals(header)) {
+  if (blob.length < 48 || blob.length > MAX_VAULT_BYTES || !blob.subarray(0, 4).equals(header)) {
     console.error(`Arquivo de sessão criptografado inválido: ${vaultFile}`);
     process.exit(1);
   }

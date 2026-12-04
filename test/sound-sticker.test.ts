@@ -4,7 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { encryptedStream, proto, type WASocket } from '@whiskeysockets/baileys';
 import { createAnimatedSticker } from '../src/convert.js';
 import {
-  buildSoundStickerWrapper, createStreamingSidecar, installSoundStickerEncoder, sendSoundSticker, SOUND_STICKER_BYTES,
+  buildSoundStickerWrapper, createStreamingSidecar, installSoundStickerEncoder, sendSoundSticker,
+  SOUND_STICKER_BYTES, SoundStickerDeliveryError,
 } from '../src/sound-sticker.js';
 import { protoFields, syntheticVideo } from './helpers.js';
 
@@ -81,4 +82,14 @@ test('envio completo com socket falso: dois uploads e uma mensagem sonora citand
   assert.equal(Buffer.from(one(context, 1)).toString(), 'ORIGINAL'); // ContextInfo.stanzaId
   const audioFields = protoFields(one(stickerFields, 26));
   assert.ok(audioFields.has(7) && audioFields.has(8) && audioFields.has(18)); // mediaKey, fileEncSha256, sidecar
+
+  const uncertainSocket = {
+    user: { id: '5511900000000@s.whatsapp.net' },
+    waUploadToServer: async () => ({ mediaUrl: 'https://example.invalid/m', directPath: '/m' }),
+    relayMessage: async () => { throw new Error('resposta de transporte perdida'); },
+  } as unknown as WASocket;
+  await assert.rejects(
+    sendSoundSticker(uncertainSocket, '5511800000000@s.whatsapp.net', { sticker, audio: audio!, durationMs, quoted }),
+    SoundStickerDeliveryError,
+  );
 });

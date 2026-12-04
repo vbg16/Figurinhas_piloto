@@ -121,6 +121,14 @@ export type SoundStickerInput = {
   quoted?: WAMessage;
 };
 
+/** A mensagem pode ter sido aceita pelo WhatsApp, mesmo que a resposta de transporte falhe. */
+export class SoundStickerDeliveryError extends Error {
+  constructor(readonly cause: unknown) {
+    super('Não foi possível confirmar o envio da figurinha com som.');
+    this.name = 'SoundStickerDeliveryError';
+  }
+}
+
 /** Faz upload das duas mídias, monta a mensagem sonora e envia. Devolve o id da mensagem. */
 export async function sendSoundSticker(socket: WASocket, jid: string, input: SoundStickerInput): Promise<string> {
   if (!socket.user?.id) throw new Error('Socket ainda não autenticado.');
@@ -141,6 +149,10 @@ export async function sendSoundSticker(socket: WASocket, jid: string, input: Sou
   content[SOUND_STICKER_BYTES] = buildSoundStickerWrapper(content.stickerMessage, audioMessage);
 
   installSoundStickerEncoder();
-  await socket.relayMessage(jid, content, { messageId: message.key.id });
+  try {
+    await socket.relayMessage(jid, content, { messageId: message.key.id });
+  } catch (error) {
+    throw new SoundStickerDeliveryError(error);
+  }
   return message.key.id;
 }
