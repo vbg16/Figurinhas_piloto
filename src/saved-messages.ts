@@ -16,7 +16,7 @@ export type SavedMedia = {
   ptt?: boolean | null;
 };
 
-type ViewOnceEntry = { message: WAMessage; buffer: Buffer; savedAt: number };
+type ViewOnceEntry = { message: WAMessage; buffer?: Buffer; pending?: Promise<Buffer | undefined>; savedAt: number };
 type Reply = (message: WAMessage, text: string) => Promise<void>;
 type React = (message: WAMessage, emoji: string) => Promise<void>;
 export type SavedMessageRuntime = {
@@ -136,9 +136,56 @@ export class ViewOnceCache {
     return true;
   }
 
+  /** Registra a captura antes de iniciá-la para que .vv possa esperar o mesmo download. */
+  capture(message: WAMessage, load: () => Promise<Buffer>): Promise<boolean> {
+    const id = message.key.id;
+    const chat = message.key.remoteJid;
+    if (!id || !chat) return Promise.resolve(false);
+    this.removeExpired();
+    const key = this.key(chat, id);
+    this.remove(key);
+    while (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value as string | undefined;
+      if (!oldest) return Promise.resolve(false);
+      this.remove(oldest);
+    }
+
+    const entry: ViewOnceEntry = { message, savedAt: Date.now() };
+    this.entries.set(key, entry);
+    entry.pending = Promise.resolve().then(load).then(buffer => {
+      // Quem já está aguardando pode usar o buffer mesmo que a entrada tenha sido evictada.
+      if (this.entries.get(key) !== entry) return buffer;
+      if (!buffer.length || buffer.length > this.maxBytes) {
+        this.remove(key);
+        return undefined;
+      }
+      while (this.bytes + buffer.length > this.maxBytes) {
+        const oldest = [...this.entries.keys()].find(candidate => candidate !== key);
+        if (!oldest) {
+          this.remove(key);
+          return undefined;
+        }
+        this.remove(oldest);
+      }
+      entry.buffer = buffer;
+      entry.pending = undefined;
+      this.bytes += buffer.length;
+      return buffer;
+    }, error => {
+      if (this.entries.get(key) === entry) this.remove(key);
+      throw error;
+    });
+    return entry.pending.then(buffer => buffer !== undefined && this.entries.get(key) === entry && entry.buffer === buffer);
+  }
+
   get(chat: string, id: string): ViewOnceEntry | undefined {
     this.removeExpired();
     return this.entries.get(this.key(chat, id));
+  }
+
+  async getBuffer(chat: string, id: string): Promise<Buffer | undefined> {
+    const entry = this.get(chat, id);
+    return entry?.buffer ?? (entry?.pending ? await entry.pending : undefined);
   }
 
   private key(chat: string, id: string): string { return `${chat}|${id}`; }
@@ -151,7 +198,7 @@ export class ViewOnceCache {
   private remove(key: string): void {
     const old = this.entries.get(key);
     if (old) {
-      this.bytes -= old.buffer.length;
+      this.bytes -= old.buffer?.length ?? 0;
       this.entries.delete(key);
     }
   }
@@ -199,7 +246,7 @@ function sourceLabel(quoted: WAMessage): string {
 /** Guarda em memória a mídia view-once ao chegar para permitir um pedido .vv posterior. */
 export async function cacheIncomingViewOnce(message: WAMessage, cache: ViewOnceCache, download: (message: WAMessage) => Promise<Buffer>): Promise<boolean> {
   if (message.key.fromMe || !isViewOnceMessage(message) || !findSavedMedia(message)) return false;
-  return cache.set(message, await download(message));
+  return cache.capture(message, () => download(message));
 }
 
 /** Executa .save ou .vv; as dependências são fornecidas pelo loop principal do bot. */
@@ -235,7 +282,9 @@ export async function handleSavedMessage(
       return;
     }
     try {
-      const buffer = cached?.buffer ?? await download(quoted);
+      const buffer = cached
+        ? (await cache.getBuffer(chat, quotedId)) ?? await download(quoted)
+        : await download(quoted);
       const toMe = text.trim().split(/\s+/).slice(1).some(arg => arg.toLowerCase() === 'me');
       const destination = toMe ? ownJid(socket) : chat;
       if (!destination) throw new Error('não foi possível identificar o privado do bot');
@@ -252,7 +301,9 @@ export async function handleSavedMessage(
   if (!destination) { await reply(message, 'Não consegui identificar o privado do bot.'); return; }
   try {
     if (media) {
-      const buffer = cached?.buffer ?? await download(original);
+      const buffer = cached
+        ? (await cache.getBuffer(chat, quotedId)) ?? await download(original)
+        : await download(original);
       const label = await socket.sendMessage(destination, { text: sourceLabel(quoted) });
       rememberGenerated(label?.key.id);
       await sendSavedMedia(socket, destination, media, buffer);
