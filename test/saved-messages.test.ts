@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { WASocket, WAMessage } from '@whiskeysockets/baileys';
-import { findQuotedMessage, findSavedMedia, handleSavedMessage, isViewOnceMessage, ViewOnceCache } from '../src/saved-messages.js';
+import { cacheIncomingViewOnce, findQuotedMessage, findSavedMedia, handleSavedMessage, isViewOnceMessage, ViewOnceCache } from '../src/saved-messages.js';
 
 test('recupera a mensagem respondida a partir do contexto', () => {
   const command = {
@@ -98,6 +98,52 @@ test('.vv envia a mídia do cache como mídia normal para o privado quando usado
   assert.deepEqual(sent[0]?.content.image, Buffer.from('imagem-binary'));
   assert.equal(sent[0]?.content.caption, 'imagem');
   assert.deepEqual(replies, ['Mídia enviada ao privado do bot.']);
+});
+
+test('.vv aguarda a captura já iniciada em vez de baixar de novo uma citação incompleta', async () => {
+  const sent: Array<{ jid: string; content: Record<string, unknown> }> = [];
+  let resolveCapture!: (buffer: Buffer) => void;
+  let captureDownloads = 0;
+  let fallbackDownloads = 0;
+  const socket = {
+    user: { id: '999@s.whatsapp.net' },
+    sendMessage: async (jid: string, content: Record<string, unknown>) => {
+      sent.push({ jid, content });
+      return { key: { id: `OUT-${sent.length}` } } as WAMessage;
+    },
+  } as unknown as WASocket;
+  const original = {
+    key: { id: 'VO-RACE', remoteJid: 'chat@g.us', participant: '5511999999999@s.whatsapp.net' },
+    message: { viewOnceMessageV2: { message: { imageMessage: { caption: 'foto' } } } },
+  } as WAMessage;
+  const cache = new ViewOnceCache();
+  const capture = cacheIncomingViewOnce(original, cache, async () => {
+    captureDownloads++;
+    return new Promise<Buffer>(resolve => { resolveCapture = resolve; });
+  });
+  await Promise.resolve();
+
+  const command = {
+    key: { id: 'VV-RACE', remoteJid: 'chat@g.us' },
+    message: { extendedTextMessage: { text: '.vv', contextInfo: {
+      stanzaId: 'VO-RACE', participant: '5511999999999@s.whatsapp.net',
+      quotedMessage: { imageMessage: { viewOnce: true, caption: 'foto' } },
+    } } },
+  } as WAMessage;
+  const handling = handleSavedMessage('vv', '.vv', command, {
+    socket, cache,
+    download: async () => { fallbackDownloads++; throw new Error('citação sem chave de mídia'); },
+    reply: async () => {}, react: async () => {},
+  });
+  await Promise.resolve();
+  resolveCapture(Buffer.from('imagem-capturada'));
+  await Promise.all([capture, handling]);
+
+  assert.equal(captureDownloads, 1);
+  assert.equal(fallbackDownloads, 0);
+  assert.equal(sent[0]?.jid, 'chat@g.us');
+  assert.deepEqual(sent[0]?.content.image, Buffer.from('imagem-capturada'));
+  assert.equal(sent[0]?.content.caption, 'foto');
 });
 
 test('.vv responde genericamente e deixa o erro interno somente para o log', async () => {
