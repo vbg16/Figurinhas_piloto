@@ -64,10 +64,10 @@ test('senha incorreta falha sem criar arquivos de sessão', async () => {
 test('recusa cofre acima do limite aceito pelo Worker antes de gravá-lo', async () => {
   const testFiles = await fixture();
   try {
-    await writeFile(join(testFiles.authDir, 'grande.bin'), Buffer.alloc(800_000, 7));
+    await writeFile(join(testFiles.authDir, 'grande.bin'), Buffer.alloc(4 * 1024 * 1024, 7));
     const result = testFiles.run('encrypt');
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /750\.000 bytes/);
+    assert.match(result.stderr, /4\.194\.304 bytes/);
     assert.equal(await exists(testFiles.vaultFile), false);
   } finally {
     await rm(testFiles.root, { recursive: true, force: true });

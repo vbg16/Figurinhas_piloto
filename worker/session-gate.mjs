@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 
 const issuer = 'https://token.actions.githubusercontent.com';
-const maxBytes = 750_000;
+const maxBytes = 4 * 1024 * 1024;
 const workflow = '.github/workflows/bot-aprovado.yml';
 
 function decode(value) {
@@ -89,11 +89,20 @@ async function storageRequest(env, request) {
     const result = await fetch(url + '?ref=main', { headers, redirect: 'manual' });
     if (!result.ok) return reply(502);
     const file = await result.json();
-    if (file.encoding !== 'base64' || file.size > maxBytes || !/^[a-f0-9]{40}$/.test(file.sha)) {
+    if (!Number.isInteger(file.size) || file.size <= 48 || file.size > maxBytes || !/^[a-f0-9]{40}$/.test(file.sha)) {
       return reply(502);
     }
-    const bytes = decode(file.content.replace(/\s/g, ''));
-    if (!isVault(bytes)) return reply(502);
+    let blob = file;
+    // The Contents API omits the contents of files larger than 1 MB.
+    if (file.encoding === 'none') {
+      const result = await fetch(repoUrl + '/git/blobs/' + file.sha, { headers, redirect: 'manual' });
+      if (!result.ok) return reply(502);
+      blob = await result.json();
+      if (blob.sha !== file.sha || blob.size !== file.size) return reply(502);
+    }
+    if (blob.encoding !== 'base64' || typeof blob.content !== 'string') return reply(502);
+    const bytes = decode(blob.content.replace(/\s/g, ''));
+    if (bytes.length !== file.size || !isVault(bytes)) return reply(502);
     return reply(200, bytes, { 'Content-Type': 'application/octet-stream', ETag: '"' + file.sha + '"' });
   }
 

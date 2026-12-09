@@ -35,6 +35,10 @@ test('autoriza somente a versão aprovada e protege a atualização concorrente'
       current = 'c'.repeat(40);
       return new Response(null, { status: 200 });
     }
+    if (vault.length > 1024 * 1024 && url.endsWith('/contents/auth/session.enc?ref=main')) {
+      return Response.json({ encoding: 'none', content: '', size: vault.length, sha: current });
+    }
+    assert.ok(url.endsWith('/contents/auth/session.enc?ref=main') || url.endsWith('/git/blobs/' + current));
     return Response.json({ encoding: 'base64', content: vault.toString('base64'),
       size: vault.length, sha: current });
   });
@@ -78,6 +82,15 @@ test('autoriza somente a versão aprovada e protege a atualização concorrente'
   assert.equal((await put('invalid')).status, 400);
   assert.equal((await put(vault)).status, 204);
   assert.equal((await put(vault)).status, 409);
+  vault = Buffer.concat([Buffer.from('WAS1'), Buffer.alloc(1_450_000, 1)]);
+  const largeRead = await request(token({}));
+  assert.equal(largeRead.status, 200);
+  assert.equal(largeRead.headers.get('ETag'), '"' + current + '"');
+  assert.deepEqual(Buffer.from(await largeRead.arrayBuffer()), vault);
+  const writeLarge = await request(token({}), {
+    method: 'PUT', headers: { 'If-Match': '"' + current + '"' }, body: vault,
+  });
+  assert.equal(writeLarge.status, 204);
   isPrivate = false;
   assert.equal((await request(token({}))).status, 503);
 });
