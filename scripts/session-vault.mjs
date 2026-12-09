@@ -7,7 +7,7 @@ const authDir = path.resolve(process.env.AUTH_DIR || './sessao');
 const vaultFile = path.resolve(process.env.AUTH_VAULT_FILE || './auth/session.enc');
 const password = process.env.WA_SESSION_PASSWORD;
 const header = Buffer.from('WAS1');
-const MAX_VAULT_BYTES = 750_000;
+const MAX_VAULT_BYTES = 4 * 1024 * 1024;
 
 if (!['encrypt', 'decrypt'].includes(mode)) {
   console.error('Uso: node scripts/session-vault.mjs encrypt|decrypt');
