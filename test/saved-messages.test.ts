@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { WASocket, WAMessage } from '@whiskeysockets/baileys';
-import { findQuotedMessage, findSavedMedia, handleSavedMessage, isViewOnceMessage, ViewOnceCache } from '../src/saved-messages.js';
+import { cacheIncomingViewOnce, findQuotedMessage, findSavedMedia, handleSavedMessage, isViewOnceMessage, ReactionMediaCache, ViewOnceCache } from '../src/saved-messages.js';
 
 test('recupera a mensagem respondida a partir do contexto', () => {
   const command = {
@@ -97,7 +97,7 @@ test('.vv envia a mídia do cache como mídia normal para o privado quando usado
   assert.equal(sent[0]?.jid, '999@s.whatsapp.net');
   assert.deepEqual(sent[0]?.content.image, Buffer.from('imagem-binary'));
   assert.equal(sent[0]?.content.caption, 'imagem');
-  assert.deepEqual(replies, ['Mídia enviada ao privado do bot.']);
+  assert.deepEqual(replies, []);
 });
 
 test('.vv responde genericamente e deixa o erro interno somente para o log', async () => {
@@ -130,4 +130,65 @@ test('.vv responde genericamente e deixa o erro interno somente para o log', asy
   assert.equal(replies.length, 1);
   assert.doesNotMatch(replies[0]!, /\/private|token-local/);
   assert.deepEqual(logged, [internalError]);
+});
+
+
+test('.vv aguarda a cópia original enquanto ela está entrando no cache', async () => {
+  const key = { id: 'PENDING', remoteJid: 'chat@s.whatsapp.net' };
+  const original: WAMessage = { key, message: {
+    imageMessage: { viewOnce: true, url: 'https://example.com/media' },
+  } };
+  const command: WAMessage = { key: { ...key, id: 'COMMAND' }, message: { extendedTextMessage: {
+    text: '.vv', contextInfo: { stanzaId: key.id, quotedMessage: { imageMessage: { viewOnce: true } } },
+  } } };
+  const cache = new ViewOnceCache();
+  const originalBuffer = Buffer.from('original');
+  let finish!: (buffer: Buffer) => void;
+  const saving = cacheIncomingViewOnce(original, cache, () => new Promise(resolve => { finish = resolve; }));
+  const sent: unknown[] = [];
+  const replies: string[] = [];
+  const socket = { sendMessage: async (_jid: string, content: unknown) => {
+    sent.push(content);
+    return undefined;
+  } } as unknown as WASocket;
+  const runtime = {
+    socket, cache, download: async () => { throw new Error('a citação não tem URL'); },
+    reply: async (_message: WAMessage, text: string) => { replies.push(text); },
+    react: async () => {},
+  };
+  const recovering = handleSavedMessage('vv', '.vv', command, runtime);
+  await Promise.resolve();
+  finish(originalBuffer);
+  await Promise.all([saving, recovering]);
+  assert.deepEqual(sent, [{ image: originalBuffer }]);
+  assert.deepEqual(replies, []);
+
+  await handleSavedMessage('vv', '.vv', command, { ...runtime, cache: new ViewOnceCache() });
+  assert.match(replies[0] ?? '', /sem endereço de download/);
+});
+
+test('reação 😂 da conta conectada salva no privado uma vez, inclusive quando o alvo é view-once', async () => {
+  const sent: { jid: string; content: unknown }[] = [];
+  const socket = {
+    user: { id: '999:4@s.whatsapp.net' },
+    sendMessage: async (jid: string, content: unknown) => { sent.push({ jid, content }); },
+  } as unknown as WASocket;
+  const original: WAMessage = {
+    key: { id: 'REACTION-TARGET', remoteJid: '123@lid', remoteJidAlt: '123@s.whatsapp.net' },
+    message: { imageMessage: { viewOnce: true } },
+  };
+  const cache = new ViewOnceCache();
+  const cachedImage = Buffer.from('imagem');
+  cache.set(original, cachedImage);
+  const recent = new ReactionMediaCache(300_000);
+  recent.remember(original);
+  const event = {
+    key: { id: original.key.id, remoteJid: '123@s.whatsapp.net' },
+    reaction: { text: '😂', key: { id: 'REACTION-ID', fromMe: true } },
+  };
+  const runtime = { socket, cache, download: async () => { throw new Error('deveria usar o cache'); } };
+  assert.equal(await recent.handle({ ...event, reaction: { ...event.reaction, key: { id: 'OUTSIDE', fromMe: false } } }, runtime), false);
+  assert.equal(await recent.handle({ ...event, reaction: { ...event.reaction, text: '👍' } }, runtime), false);
+  assert.deepEqual(await Promise.all([recent.handle(event, runtime), recent.handle(event, runtime)]), [true, false]);
+  assert.deepEqual(sent, [{ jid: '999@s.whatsapp.net', content: { image: cachedImage } }]);
 });

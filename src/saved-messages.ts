@@ -1,5 +1,7 @@
 import {
   generateMessageIDV2,
+  jidNormalizedUser,
+  type BaileysEventMap,
   normalizeMessageContent,
   type proto,
   type WAMessage,
@@ -111,6 +113,7 @@ export function isViewOnceMessage(message: WAMessage | proto.IMessage | null | u
 /** Cache em memória com expiração e teto de bytes; não persiste conteúdo view-once em disco. */
 export class ViewOnceCache {
   private readonly entries = new Map<string, ViewOnceEntry>();
+  private readonly pending = new Map<string, Promise<boolean>>();
   private bytes = 0;
 
   constructor(
@@ -141,7 +144,27 @@ export class ViewOnceCache {
     return this.entries.get(this.key(chat, id));
   }
 
-  private key(chat: string, id: string): string { return `${chat}|${id}`; }
+  async waitFor(chat: string, id: string): Promise<ViewOnceEntry | undefined> {
+    const key = this.key(chat, id);
+    await this.pending.get(key)?.catch(() => false);
+    return this.get(chat, id);
+  }
+
+  download(message: WAMessage, download: SavedMessageRuntime['download']): Promise<boolean> {
+    const { remoteJid: chat, id } = message.key;
+    if (!chat || !id || this.maxEntries <= 0) return Promise.resolve(false);
+    const key = this.key(chat, id);
+    const current = this.pending.get(key);
+    if (current) return current;
+    if (this.pending.size >= this.maxEntries) return Promise.resolve(false);
+    const work = Promise.resolve().then(() => download(message))
+      .then(buffer => this.set(message, buffer))
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, work);
+    return work;
+  }
+
+  private key(chat: string, id: string): string { return `${jidNormalizedUser(chat)}|${id}`; }
 
   private removeExpired(): void {
     const cutoff = Date.now() - this.maxAgeMs;
@@ -171,7 +194,7 @@ function rememberGenerated(id: string | null | undefined): void {
 }
 
 function ownJid(socket: WASocket): string | undefined {
-  return socket.user?.id?.replace(/:\d+/, '');
+  return jidNormalizedUser(socket.user?.id) || undefined;
 }
 
 async function sendSavedMedia(socket: WASocket, destination: string, media: SavedMedia, buffer: Buffer): Promise<void> {
@@ -199,7 +222,7 @@ function sourceLabel(quoted: WAMessage): string {
 /** Guarda em memória a mídia view-once ao chegar para permitir um pedido .vv posterior. */
 export async function cacheIncomingViewOnce(message: WAMessage, cache: ViewOnceCache, download: (message: WAMessage) => Promise<Buffer>): Promise<boolean> {
   if (message.key.fromMe || !isViewOnceMessage(message) || !findSavedMedia(message)) return false;
-  return cache.set(message, await download(message));
+  return cache.download(message, download);
 }
 
 /** Executa .save ou .vv; as dependências são fornecidas pelo loop principal do bot. */
@@ -221,7 +244,7 @@ export async function handleSavedMessage(
   const chat = message.key.remoteJid;
   const quotedId = quoted.key.id;
   if (!chat || !quotedId) { await reply(message, 'Não consegui localizar a mensagem respondida.'); return; }
-  const cached = cache.get(quoted.key.remoteJid || chat, quotedId) ?? cache.get(chat, quotedId);
+  const cached = await cache.waitFor(chat, quotedId);
   const original = cached?.message ?? quoted;
   const media = findSavedMedia(original);
 
@@ -234,13 +257,21 @@ export async function handleSavedMessage(
       await reply(message, 'Não encontrei uma foto, vídeo ou áudio recuperável nessa mensagem.');
       return;
     }
+    if (!cached) {
+      const content = normalized(quoted.message);
+      const node = content?.imageMessage ?? content?.videoMessage ?? content?.audioMessage
+        ?? content?.stickerMessage ?? content?.documentMessage;
+      if (!node?.url && !node?.directPath) {
+        await reply(message, 'A citação veio sem endereço de download e o original não está no cache. Peça o reenvio da mídia.');
+        return;
+      }
+    }
     try {
       const buffer = cached?.buffer ?? await download(quoted);
       const toMe = text.trim().split(/\s+/).slice(1).some(arg => arg.toLowerCase() === 'me');
       const destination = toMe ? ownJid(socket) : chat;
       if (!destination) throw new Error('não foi possível identificar o privado do bot');
       await sendSavedMedia(socket, destination, media, buffer);
-      if (destination !== chat) await reply(message, 'Mídia enviada ao privado do bot.');
     } catch (error) {
       runtime.logError?.('Falha ao recuperar mídia com .vv:', error);
       await reply(message, 'Não consegui recuperar essa mídia. O bot precisa estar conectado quando ela chega, e o arquivo pode expirar.');
@@ -273,5 +304,56 @@ export async function handleSavedMessage(
   } catch (error) {
     runtime.logError?.('Falha ao copiar mensagem com .save:', error);
     await reply(message, 'Não consegui copiar essa mensagem. Verifique se ela ainda está disponível e tente novamente.');
+  }
+}
+
+
+type MessageReaction = BaileysEventMap['messages.reaction'][number];
+
+export class ReactionMediaCache {
+  private readonly messages = new Map<string, { message: WAMessage; expiresAt: number }>();
+  private readonly handled = new Set<string>();
+
+  constructor(private readonly ttlMs: number, private readonly limit = 2000) {}
+
+  remember(message: WAMessage): void {
+    const { id, remoteJid, remoteJidAlt } = message.key;
+    if (!id || !remoteJid || remoteJid === 'status@broadcast' || !findSavedMedia(message)) return;
+    for (const jid of new Set([jidNormalizedUser(remoteJid), jidNormalizedUser(remoteJidAlt)].filter(Boolean))) {
+      const key = `${jid}|${id}`;
+      this.messages.delete(key);
+      this.messages.set(key, { message, expiresAt: Date.now() + this.ttlMs });
+    }
+    while (this.messages.size > this.limit) this.messages.delete(this.messages.keys().next().value!);
+  }
+
+  async handle({ key, reaction }: MessageReaction, runtime: Pick<SavedMessageRuntime, 'socket' | 'cache' | 'download'>): Promise<boolean> {
+    if (reaction.key?.fromMe !== true || reaction.text?.replace(/[︎️]/gu, '') !== '😂') return false;
+    const { id, remoteJid, remoteJidAlt } = key;
+    if (!id || !remoteJid || remoteJid === 'status@broadcast' || generatedMessageIds.has(id)) return false;
+    const timestamp = Number(reaction.senderTimestampMs ?? 0);
+    if (timestamp && Date.now() - timestamp > this.ttlMs) return false;
+    const eventId = reaction.key.id;
+    if (!eventId || this.handled.has(eventId)) return false;
+
+    let original: WAMessage | undefined;
+    for (const jid of [remoteJid, remoteJidAlt]) {
+      if (!jid) continue;
+      const entry = this.messages.get(`${jidNormalizedUser(jid)}|${id}`);
+      if (entry && entry.expiresAt > Date.now()) {
+        original = entry.message;
+        break;
+      }
+    }
+    const destination = ownJid(runtime.socket);
+    if (!destination) return false;
+    this.handled.add(eventId);
+    if (this.handled.size > this.limit) this.handled.delete(this.handled.values().next().value!);
+    const cached = await runtime.cache.waitFor(original?.key.remoteJid || remoteJid, id);
+    const media = findSavedMedia(cached?.message ?? original ?? { key });
+    if (!media) return false;
+    const buffer = cached?.buffer ?? await runtime.download(media.message);
+    await sendSavedMedia(runtime.socket, destination, media, buffer);
+    return true;
   }
 }

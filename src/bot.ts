@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import makeWASocket, {
-  DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, normalizeMessageContent, useMultiFileAuthState,
+  DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, makeCacheableSignalKeyStore, normalizeMessageContent, useMultiFileAuthState,
   type WAMessage, type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -11,7 +11,7 @@ import { checkTools, ConversionError, ToolError } from './ffmpeg.js';
 import { JobQueue, TimeoutError } from './queue.js';
 import { markConnected, setQr, startQrPage } from './qr-page.js';
 import { sendSoundSticker, SoundStickerDeliveryError } from './sound-sticker.js';
-import { cacheIncomingViewOnce, consumeGeneratedSavedMessage, handleSavedMessage, isViewOnceMessage, ViewOnceCache } from './saved-messages.js';
+import { cacheIncomingViewOnce, consumeGeneratedSavedMessage, handleSavedMessage, isViewOnceMessage, ReactionMediaCache, ViewOnceCache } from './saved-messages.js';
 
 // ---------------------------------------------------------------- configuração (.env)
 const AUTH_DIR = process.env.AUTH_DIR || './sessao';
@@ -22,6 +22,7 @@ const STICKER_META = { packName: process.env.STICKER_PACK_NAME ?? 'Criada por De
 const DEBUG = process.env.DEBUG === 'true';
 const MAX_PENDING = Number(process.env.MAX_PENDING || 5);
 const MAX_AGE_SECONDS = 5 * 60;
+const reactionMedia = new ReactionMediaCache(MAX_AGE_SECONDS * 1000);
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 let socket: WASocket;
@@ -177,10 +178,11 @@ async function handle(command: Command, text: string, message: WAMessage): Promi
 function logArrival(type: string, message: WAMessage): void {
   const chat = message.key.remoteJid?.split('@')[1] ?? '?';
   const content = normalizeMessageContent(message.message);
+  const unavailableViewOnce = !content && message.key.isViewOnce === true;
   const kinds = content ? Object.keys(content).filter(k => k !== 'messageContextInfo').join(',') : '(sem conteúdo)';
   const age = message.messageTimestamp ? Math.round(Date.now() / 1000 - Number(message.messageTimestamp)) : '?';
   log(`[chegou] upsert=${type} chat=@${chat} deMim=${!!message.key.fromMe} tipo=${kinds}` +
-    `${message.messageStubType ? ` stub=${message.messageStubType}` : ''} idade=${age}s comando=${parseCommand(messageText(content)) ?? '-'}`);
+    `${message.messageStubType ? ` stub=${message.messageStubType}` : ''}${unavailableViewOnce ? ' viewOnce=indisponível' : ''} idade=${age}s comando=${parseCommand(messageText(content)) ?? '-'}`);
 }
 
 async function onMessage(message: WAMessage): Promise<void> {
@@ -188,6 +190,7 @@ async function onMessage(message: WAMessage): Promise<void> {
   const sentAt = Number(message.messageTimestamp ?? 0);
   if (sentAt && Date.now() / 1000 - sentAt > MAX_AGE_SECONDS) return; // não processa mensagens antigas ao reconectar
   if (!firstTime(message)) return;
+  reactionMedia.remember(message);
   const text = messageText(normalizeMessageContent(message.message));
   const command = parseCommand(text);
   const viewOnce = isViewOnceMessage(message);
@@ -195,7 +198,8 @@ async function onMessage(message: WAMessage): Promise<void> {
   if (viewOnce && !message.key.fromMe) {
     try {
       const cached = await cacheIncomingViewOnce(message, viewOnceCache, download);
-      if (!cached) log('Mídia view-once não entrou no cache por exceder o limite configurado.');
+      if (DEBUG && cached) log('Mídia view-once recebida e guardada no cache.');
+      if (!cached) log('Mídia view-once recebida sem cópia disponível no cache.');
     } catch (error) {
       logError('Não consegui guardar a mídia view-once recebida:', error instanceof Error ? error.message : error);
     }
@@ -214,7 +218,8 @@ async function onMessage(message: WAMessage): Promise<void> {
 async function connect(): Promise<void> {
   await mkdir(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const current = makeWASocket({ version: connectionVersion, auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
+  const current = makeWASocket({ version: connectionVersion, browser: ['Chrome', 'Android', ''],
+    auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) }, logger, markOnlineOnConnect: false, syncFullHistory: false });
   socket = current;
   current.ev.on('creds.update', () => { saveCreds().catch(error => logError('Não consegui salvar a sessão:', error)); });
   current.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
@@ -259,12 +264,20 @@ async function connect(): Promise<void> {
       reconnectTimer = setTimeout(() => { connect().catch(error => logError('Falha ao reconectar:', error)); }, delay);
     }
   });
+  const saveReaction = (event: Parameters<ReactionMediaCache['handle']>[0]) => {
+    if (stopping || current !== socket) return;
+    void reactionMedia.handle(event, { socket: current, cache: viewOnceCache, download })
+      .then(saved => { if (saved && DEBUG) log('Mídia enviada ao privado pela reação 😂.'); })
+      .catch(error => logError('Falha ao salvar mídia pela reação 😂:', error));
+  };
+  current.ev.on('messages.reaction', events => { for (const event of events) saveReaction(event); });
   current.ev.on('messages.upsert', ({ messages, type }) => {
     for (const message of messages) {
       if (DEBUG) logArrival(type, message);
       if (type !== 'notify' && type !== 'append') continue;
       if (message.key.fromMe && message.key.id && consumeGeneratedSavedMessage(message.key.id)) continue;
       onMessage(message).catch(error => logError('Erro ao ler mensagem:', error));
+      for (const reaction of message.reactions ?? []) saveReaction({ key: message.key, reaction });
     }
   });
 }
